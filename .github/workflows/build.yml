@@ -3,6 +3,16 @@ name: Build Tool Box
 on:
   push:
     branches: [main]
+    # The server files at the root of this repository are deployed by Netlify,
+    # not built into the APK. A push that only touches them must not cut a new
+    # release of the app.
+    paths-ignore:
+      - 'netlify.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'netlify/**'
+      - 'public/**'
+      - '.github/**'
   workflow_dispatch:
 
 permissions:

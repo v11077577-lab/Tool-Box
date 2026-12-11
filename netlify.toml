@@ -1,0 +1,30 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+[[redirects]]
+  from = "/register"
+  to = "/.netlify/functions/api?route=register"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/login"
+  to = "/.netlify/functions/api?route=login"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/chat"
+  to = "/.netlify/functions/api?route=chat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/health"
+  to = "/.netlify/functions/api?route=health"
+  status = 200
+  force = true
