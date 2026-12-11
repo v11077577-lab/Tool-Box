@@ -61,7 +61,7 @@ jobs:
       - name: Publish it as a release
         uses: softprops/action-gh-release@v2
         with:
-          tag: build-${{ github.run_number }}
+          tag_name: build-${{ github.run_number }}
           name: Tool Box build ${{ github.run_number }}
           body: The newest Tool Box APK. Tap Tool-Box.apk to download it, then open it to install.
           files: Tool-Box.apk
