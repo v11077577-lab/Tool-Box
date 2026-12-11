@@ -1,0 +1,59 @@
+name: Build Tool Box
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The project can arrive as one zip uploaded through the web page, and
+      # the name of that zip is whatever the person's phone called it. Unpack
+      # every zip that is there, whatever it is called, and go on.
+      - name: Unpack the project from whichever zip it was uploaded as
+        run: |
+          found=0
+          for z in *.zip; do
+            if [ -e "$z" ]; then
+              echo "Unpacking $z"
+              unzip -o "$z" -d .
+              found=1
+            fi
+          done
+          if [ "$found" = "0" ]; then
+            echo "No zip found. Building from the files in the repository as they are."
+          fi
+          ls -la
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install the Android platform this app compiles against
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build the APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -Ptoolbox.public=true --no-daemon --stacktrace
+
+      - name: Rename it
+        run: cp app/build/outputs/apk/release/app-release.apk Tool-Box.apk
+
+      - name: Publish it as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag: build-${{ github.run_number }}
+          name: Tool Box build ${{ github.run_number }}
+          body: The newest Tool Box APK. Tap Tool-Box.apk to download it, then open it to install.
+          files: Tool-Box.apk
