@@ -35,6 +35,22 @@ const fail = (status, message) => json(status, { error: message });
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
+const nowIso = () => new Date().toISOString();
+
+// The record of a login, in the words he will hear.
+const spokenTime = (iso) => {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      dateStyle: "long",
+      timeStyle: "short",
+      timeZone: "Asia/Kolkata",
+    }).format(new Date(iso));
+  } catch {
+    return "";
+  }
+};
+
 function routeOf(req) {
   const url = new URL(req.url);
   const asked = url.searchParams.get("route");
@@ -134,6 +150,7 @@ async function register(req) {
   if (problem) return fail(400, problem);
 
   const { salt, hash } = await hashPassword(String(body.password));
+  const now = nowIso();
   const record = {
     username,
     algo: "scrypt",
@@ -142,7 +159,9 @@ async function register(req) {
     p: SCRYPT_P,
     salt,
     hash,
-    created: new Date().toISOString(),
+    createdAt: now,
+    lastLoginAt: now,
+    logins: 1,
   };
   // Two guards, so a name is never taken twice: look first, then write only if
   // the key is still new. The second guard is atomic; the first keeps the error
@@ -154,7 +173,12 @@ async function register(req) {
     return fail(409, "That username is already taken. Choose another one.");
   }
 
-  return json(201, { token: await newSession(username), username });
+  return json(201, {
+    token: await newSession(username),
+    username,
+    createdAt: record.createdAt,
+    lastLogin: spokenTime(record.lastLoginAt),
+  });
 }
 
 async function login(req) {
@@ -165,12 +189,25 @@ async function login(req) {
   if (!record) return fail(401, "That username and password do not match.");
   const ok = await passwordMatches(String(body.password ?? ""), record);
   if (!ok) return fail(401, "That username and password do not match.");
-  return json(200, { token: await newSession(username), username });
+
+  // The record keeps who registered, who is logged in, and when they last did.
+  const previous = record.lastLoginAt || record.createdAt || "";
+  record.lastLoginAt = nowIso();
+  record.logins = (record.logins || 0) + 1;
+  await users().set(`u:${username}`, JSON.stringify(record));
+
+  return json(200, {
+    token: await newSession(username),
+    username,
+    createdAt: record.createdAt || "",
+    lastLogin: spokenTime(previous),
+    logins: record.logins,
+  });
 }
 
 async function chat(req) {
   const session = await signedIn(req);
-  if (!session) return fail(401, "This phone is not signed in. Open the account screen and log in.");
+  if (!session) return fail(401, "This phone is no longer signed in. Open Settings, then Account, and log in with your username and password.");
   const body = await req.json().catch(() => ({}));
   const messages = cleanMessages(body.messages);
   if (!messages.length) return fail(400, "There was no question to send.");
