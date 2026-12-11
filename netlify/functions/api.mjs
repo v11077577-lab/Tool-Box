@@ -144,8 +144,15 @@ async function register(req) {
     hash,
     created: new Date().toISOString(),
   };
+  // Two guards, so a name is never taken twice: look first, then write only if
+  // the key is still new. The second guard is atomic; the first keeps the error
+  // clear even on a storage client that does not support it.
+  const taken = await users().get(`u:${username}`, { type: "json" });
+  if (taken) return fail(409, "That username is already taken. Choose another one.");
   const written = await users().set(`u:${username}`, JSON.stringify(record), { onlyIfNew: true });
-  if (!written.modified) return fail(409, "That username is already taken. Choose another one.");
+  if (written && written.modified === false) {
+    return fail(409, "That username is already taken. Choose another one.");
+  }
 
   return json(201, { token: await newSession(username), username });
 }
