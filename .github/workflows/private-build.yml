@@ -1,0 +1,96 @@
+name: Build his own copy
+
+# His own APK is the same source built without the public flag, so it keeps the
+# extra screen and the camera diagnostics. It is never published: it is handed
+# over as a workflow artifact, and the signing is exactly the same as the
+# public release, so it installs over the copy on his phone without uninstalling.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  private:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the project from whichever zip it was uploaded as
+        run: |
+          for z in *.zip; do
+            if [ -e "$z" ]; then
+              echo "Unpacking $z"
+              unzip -o "$z" -d .
+            fi
+          done
+          ls -la
+
+      - name: Write the signing keys out of the repository secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TOOLBOX_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.TOOLBOX_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TOOLBOX_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TOOLBOX_KEY_PASSWORD }}
+          OLD_KEYSTORE_BASE64: ${{ secrets.TOOLBOX_OLD_KEYSTORE_BASE64 }}
+          OLD_STORE_PASSWORD: ${{ secrets.TOOLBOX_OLD_STORE_PASSWORD }}
+          OLD_KEY_ALIAS: ${{ secrets.TOOLBOX_OLD_KEY_ALIAS }}
+          OLD_KEY_PASSWORD: ${{ secrets.TOOLBOX_OLD_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$OLD_KEYSTORE_BASE64" ]; then
+            echo "A signing key is missing from the repository secrets." >&2
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/toolbox-release.jks"
+          OLD_KEYSTORE_PATH="$RUNNER_TEMP/toolbox-retired.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          printf '%s' "$OLD_KEYSTORE_BASE64" | base64 -d > "$OLD_KEYSTORE_PATH"
+          {
+            echo "TOOLBOX_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "TOOLBOX_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "TOOLBOX_KEY_ALIAS=$KEY_ALIAS"
+            echo "TOOLBOX_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "TOOLBOX_OLD_KEYSTORE_PATH=$OLD_KEYSTORE_PATH"
+            echo "TOOLBOX_OLD_STORE_PASSWORD=$OLD_STORE_PASSWORD"
+            echo "TOOLBOX_OLD_KEY_ALIAS=$OLD_KEY_ALIAS"
+            echo "TOOLBOX_OLD_KEY_PASSWORD=$OLD_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install the Android platform this app compiles against
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build his copy
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -Ptoolbox.abis=arm64-v8a --no-daemon --stacktrace
+
+      - name: Sign the APK with the rotation lineage
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME" -name apksigner -type f | head -n 1)"
+          "$APKSIGNER" sign \
+            --ks "$TOOLBOX_OLD_KEYSTORE_PATH" --ks-key-alias "$TOOLBOX_OLD_KEY_ALIAS" \
+            --ks-pass env:TOOLBOX_OLD_STORE_PASSWORD --key-pass env:TOOLBOX_OLD_KEY_PASSWORD \
+            --next-signer \
+            --ks "$TOOLBOX_KEYSTORE_PATH" --ks-key-alias "$TOOLBOX_KEY_ALIAS" \
+            --ks-pass env:TOOLBOX_STORE_PASSWORD --key-pass env:TOOLBOX_KEY_PASSWORD \
+            --lineage toolbox-lineage.bin --rotation-min-sdk-version 33 \
+            --v1-signing-enabled false \
+            --in app/build/outputs/apk/release/app-release.apk --out Tool-Box-private.apk
+          "$APKSIGNER" verify --print-certs -v Tool-Box-private.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tool-Box-private
+          path: Tool-Box-private.apk
+          retention-days: 7
