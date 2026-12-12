@@ -73,9 +73,12 @@ function routeOf(req) {
   const url = new URL(req.url);
   let raw = url.searchParams.get("route") || "";
   if (!raw) {
+    // The rewrite can arrive with the original path and no query at all, so
+    // every segment after the function name is part of the route:
+    // /admin/blocked is admin-blocked, /chat is chat.
     const parts = url.pathname.split("/").filter(Boolean);
     const api = parts.lastIndexOf("api");
-    raw = parts.slice(api >= 0 ? api + 1 : Math.max(parts.length - 1, 0)).join("/");
+    raw = (api >= 0 ? parts.slice(api + 1) : parts).join("/");
   }
   try {
     raw = decodeURIComponent(raw);
