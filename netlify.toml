@@ -35,14 +35,24 @@
   status = 200
   force = true
 
+# A route with a slash in it did not reach the function as a query value, so
+# these two point at the function path instead, which is the form that works.
 [[redirects]]
   from = "/admin/blocked"
-  to = "/.netlify/functions/api?route=admin-blocked"
+  to = "/.netlify/functions/api/admin-blocked"
   status = 200
   force = true
 
 [[redirects]]
   from = "/admin/unblock"
-  to = "/.netlify/functions/api?route=admin-unblock"
+  to = "/.netlify/functions/api/admin-unblock"
+  status = 200
+  force = true
+
+# The same two addresses again, in the query form, for any address under
+# /admin that is added later.
+[[redirects]]
+  from = "/admin/*"
+  to = "/.netlify/functions/api?route=admin-:splat"
   status = 200
   force = true
