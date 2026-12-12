@@ -11,6 +11,9 @@ const scrypt = promisify(scryptCallback);
 
 const AI_BASE = process.env.AI_BASE || "https://api.groq.com/openai/v1";
 const AI_MODEL = process.env.AI_MODEL || "openai/gpt-oss-120b";
+// The Cash Reader's second opinion. It has to be a model that can see a
+// picture. Groq's vision model is qwen3.8-27b; AI_VISION_MODEL overrides it.
+const AI_VISION_MODEL = process.env.AI_VISION_MODEL || "qwen/qwen3.8-27b";
 const AI_KEY = process.env.AI_API_KEY || "";
 
 // scrypt parameters. 16 MiB of memory per hash, about 50-100 ms of CPU.
@@ -166,8 +169,11 @@ function nameLine(username) {
 // first abusive message is a warning, the second blocks the account.
 const DEFAULT_RULES =
   "You are the assistant inside Tool Box, a free Android app made by Vishal Technology " +
-  "for Blind. When anyone asks who made you, who you are, or who runs the app, say plainly " +
-  "that you are the Tool Box assistant, made by Vishal Technology for Blind. " +
+  "for Blind. When anyone asks who made you, who put you in this app, who you are, or who " +
+  "runs the app, answer in the language they asked in, and say plainly that you are the " +
+  "assistant inside Tool Box, put here by the team at Vishal Technology for Blind, and that " +
+  "you yourself are a model made by OpenAI. When the question is in Hindi, say it in Hindi, " +
+  "in this sense: \"\u092e\u0941\u091d\u0947 \u0907\u0938 \u0910\u092a \u092e\u0947\u0902 \u0935\u093f\u0936\u093e\u0932 \u091f\u0947\u0915\u094d\u0928\u094b\u0932\u0949\u091c\u0940 \u092b\u0949\u0930 \u092c\u094d\u0932\u093e\u0907\u0902\u0921 \u0915\u0940 \u091f\u0940\u092e \u0928\u0947 \u0921\u093e\u0932\u093e \u0939\u0948\u0964 \u0914\u0930 \u0935\u0948\u0938\u0947 \u092e\u0948\u0902 OpenAI \u0926\u094d\u0935\u093e\u0930\u093e \u092c\u0928\u093e\u092f\u093e \u0917\u092f\u093e \u0939\u0942\u0901\u0964\" " +
   "Keep every answer polite and calm. If the person uses abusive, insulting or foul " +
   "language, warn them once, clearly and politely: that this kind of language is not " +
   "allowed, and that if they use it again their account will be blocked. They get exactly " +
@@ -434,6 +440,73 @@ async function chat(req) {
   }
   if (!String(answer).trim()) return fail(502, "The assistant sent back no answer.");
   return json(200, { answer: String(answer).trim(), user: session.username });
+}
+
+// The Cash Reader's second opinion. The phone reads the note itself first, and
+// only then sends one picture here. The model is asked for the printed value
+// and nothing else; it is never told what the phone thought, so the two reads
+// are independent. The app refuses the note when they disagree. The key stays
+// on this side: the phone holds none.
+const NOTE_PROMPT = [
+  "You are looking at a photograph taken to read the printed value of a banknote.",
+  "Answer with the value printed on that note, in digits only, for example 500.",
+  "If the photograph does not clearly show one banknote with a readable printed",
+  "value, answer exactly: unknown",
+  "Never guess a value. Never describe the photograph. One number or the word",
+  "unknown, and nothing else.",
+].join(" ");
+
+async function readNote(req) {
+  const session = await signedIn(req);
+  if (!session) {
+    return fail(401, "This phone is no longer signed in. Open Settings, then Account, and log in.");
+  }
+  const account = await users().get(`u:${session.username}`, { type: "json" });
+  if (account && account.blocked) {
+    return fail(403, "This account is blocked. Ask the owner of Tool Box to unblock it.");
+  }
+  const body = await req.json().catch(() => ({}));
+  const image = String(body.image || "").replace(/^data:[^,]*,/, "").trim();
+  if (!image) return fail(400, "There was no picture in that request.");
+  if (image.length > 2000000) return fail(413, "That picture is too large to read.");
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(image.slice(0, 400))) {
+    return fail(400, "That was not a picture.");
+  }
+  if (!AI_KEY) return fail(500, "The note reader is not set up: the server has no AI key.");
+
+  const response = await fetch(`${AI_BASE}/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${AI_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: AI_VISION_MODEL,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: NOTE_PROMPT },
+            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } },
+          ],
+        },
+      ],
+      stream: false,
+      temperature: 0,
+      max_tokens: 300,
+    }),
+  });
+  const text = await response.text();
+  if (!response.ok) return fail(502, aiError(response.status, text));
+
+  let said = "";
+  try {
+    said = String(JSON.parse(text)?.choices?.[0]?.message?.content ?? "");
+  } catch {
+    said = "";
+  }
+  // The model is asked for one number. Whatever else it writes, only the first
+  // number in its answer is taken, and nothing at all is taken as "unknown".
+  const digits = said.match(/\d{1,6}/);
+  const answer = digits ? digits[0] : "unknown";
+  return json(200, { answer, said: said.slice(0, 120), user: session.username });
 }
 
 // One offence on the account that owns the token. The second one blocks it.
@@ -848,6 +921,7 @@ export default async (req) => {
     if (route === "register") return await register(req);
     if (route === "login") return await login(req);
     if (route === "chat") return await chat(req);
+    if (route === "note") return await readNote(req);
     return fail(404, "No such address.");
   } catch (error) {
     return fail(500, `The server had a problem: ${String(error && error.message).slice(0, 200)}`);
