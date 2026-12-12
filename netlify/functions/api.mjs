@@ -38,11 +38,12 @@ const isAdminName = (username) =>
 
 const users = () => getStore({ name: "users", consistency: "strong" });
 const sessions = () => getStore({ name: "sessions", consistency: "strong" });
+const downloads = () => getStore({ name: "downloads", consistency: "strong" });
 
-const json = (status, body) =>
+const json = (status, body, extra) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...(extra || {}) },
   });
 
 const fail = (status, message) => json(status, { error: message });
@@ -398,9 +399,122 @@ async function adminUnblock(req) {
   });
 }
 
+// ---- The download counter ---------------------------------------------
+//
+// One number per app, and nothing about the person who tapped. The website's
+// button sends a beacon here after the download has already started, so a slow
+// or broken counter can never cost anyone a file. Every answer is small and
+// every failure is swallowed for the same reason.
+
+const COUNT_APPS = ["tool-box", "hidden-tts"];
+
+const counterHeaders = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "content-type",
+  "access-control-max-age": "86400",
+  "cache-control": "no-store",
+};
+
+const quiet = (status) => new Response(null, { status: status || 204, headers: counterHeaders });
+
+function appOf(req) {
+  const url = new URL(req.url);
+  const app = String(url.searchParams.get("app") || "").trim().toLowerCase();
+  return COUNT_APPS.includes(app) ? app : null;
+}
+
+// Netlify Blobs has no atomic add, so this reads the number and writes it back
+// with a conditional write, which catches the other tap in the same moment.
+// Three tries, then a plain write: the only loss is one uncounted download,
+// never a failed request.
+async function addOne(app) {
+  const store = downloads();
+  const key = `count:${app}`;
+  if (typeof store.getWithMetadata === "function") {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const held = await store.getWithMetadata(key, { type: "text" });
+        const current = Number(held && held.data) || 0;
+        const guard = held && held.etag ? { onlyIfMatch: held.etag } : { onlyIfNew: true };
+        const written = await store.set(key, String(current + 1), guard);
+        if (!written || written.modified !== false) return current + 1;
+      } catch (error) {
+        // Try again, and fall through to the plain write below if it keeps failing.
+      }
+    }
+  }
+  const current = Number(await store.get(key, { type: "text" })) || 0;
+  await store.set(key, String(current + 1));
+  return current + 1;
+}
+
+// A tap, from the site. sendBeacon sends a POST with no body; the older
+// fallback sends a GET. Both answer the same way, and a bad app name answers
+// the same way too, so a probe learns nothing.
+async function countDownload(req) {
+  if (req.method === "OPTIONS") return quiet(204);
+  const app = appOf(req);
+  if (!app) return quiet(404);
+  try {
+    await addOne(app);
+  } catch (error) {
+    // The phone has the file already. Nothing to say.
+  }
+  return quiet(204);
+}
+
+// Reading the numbers: an admin login (the same token the admin routes take),
+// or the read token made by stats-claim below. Nothing else, so the address
+// answers "No such address" to everyone else.
+async function downloadStats(req) {
+  if (req.method === "OPTIONS") return quiet(204);
+  const url = new URL(req.url);
+  const given = String(url.searchParams.get("token") || "").trim();
+  let allowed = false;
+  if (given) {
+    const held = await downloads().get("stats-token", { type: "text" });
+    if (held && held === sha256(given)) allowed = true;
+  }
+  if (!allowed) {
+    const admin = await adminFrom(req);
+    allowed = !admin.error;
+  }
+  if (!allowed) return fail(404, "No such address.");
+
+  const counts = {};
+  for (const app of COUNT_APPS) {
+    counts[app] = Number(await downloads().get(`count:${app}`, { type: "text" })) || 0;
+  }
+  if (String(url.searchParams.get("format") || "").toLowerCase() === "text") {
+    const lines = COUNT_APPS.map((app) => `${app}: ${counts[app]}`).join("\n");
+    return new Response(`${lines}\n`, {
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  return json(200, { ok: true, downloads: counts }, { "cache-control": "no-store" });
+}
+
+// The read token, handed out once. After it exists this address is dead, so a
+// second caller gets the same "No such address" as everyone else.
+async function claimStatsToken(req) {
+  if (req.method !== "POST") return fail(405, "That request is not allowed.");
+  const store = downloads();
+  const held = await store.get("stats-token", { type: "text" });
+  if (held) return fail(404, "No such address.");
+  const token = randomBytes(32).toString("base64url");
+  const written = await store.set("stats-token", sha256(token), { onlyIfNew: true });
+  if (written && written.modified === false) return fail(404, "No such address.");
+  return json(201, { token });
+}
+
 export default async (req) => {
   const route = routeOf(req);
   try {
+    if (route === "download") return await countDownload(req);
+    if (route === "stats") return await downloadStats(req);
+    if (route === "stats-claim") return await claimStatsToken(req);
     if (route === "health") {
       // adminExists says whether the configured admin name is really an
       // account, which is the mistake that is easy to make when typing it.
