@@ -30,6 +30,12 @@
   force = true
 
 [[redirects]]
+  from = "/crash"
+  to = "/.netlify/functions/api?route=crash"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/offence"
   to = "/.netlify/functions/api?route=offence"
   status = 200

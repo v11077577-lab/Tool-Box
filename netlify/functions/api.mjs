@@ -643,6 +643,44 @@ async function resetDownloads(req) {
   return json(200, { ok: true, downloads: { "tool-box": 0, "hidden-tts": 0 } });
 }
 
+// A crash report from the app. No account is needed: a phone that crashes may
+// never have logged in, and the report is the whole point. Nothing personal is
+// in it beyond the phone model and the screen that was open.
+const crashes = () => getStore({ name: "crashes", consistency: "strong" });
+
+async function takeCrash(req) {
+  const body = await req.json().catch(() => null);
+  if (!body) return fail(400, "No report in that request.");
+  const report = String(body.report || "").slice(0, 60000);
+  if (!report.trim()) return fail(400, "The report was empty.");
+  const id = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+  await crashes().set(`c:${id}`, {
+    at: nowIso(),
+    version: String(body.version || "").slice(0, 40),
+    versionCode: String(body.versionCode || "").slice(0, 20),
+    android: String(body.android || "").slice(0, 80),
+    device: String(body.device || "").slice(0, 120),
+    report,
+  });
+  return json(200, { ok: true, id });
+}
+
+// Reading them back: the same key that opens the numbers page, or an admin
+// login. Anyone else is told there is no such address.
+async function crashList(req) {
+  const url = new URL(req.url);
+  if (!(await statsAllowed(req, url))) return fail(404, "No such address.");
+  const store = crashes();
+  const listed = await store.list({ prefix: "c:" });
+  const keys = (listed.blobs || []).map((blob) => blob.key).sort().reverse().slice(0, 100);
+  const items = [];
+  for (const key of keys) {
+    const one = await store.get(key, { type: "json" }).catch(() => null);
+    if (one) items.push(one);
+  }
+  return json(200, { count: items.length, crashes: items });
+}
+
 export default async (req) => {
   const pageKey = pageKeyFromPath(req);
   const route = routeOf(req);
@@ -665,6 +703,14 @@ export default async (req) => {
         admins: ADMIN_USERS.length,
         adminExists: ADMIN_USERS.length ? Boolean(adminRecord) : undefined,
       });
+    }
+    if (route === "admin-crashes") {
+      if (req.method !== "GET") return fail(405, "That request is not allowed.");
+      return await crashList(req);
+    }
+    if (route === "crash") {
+      if (req.method !== "POST") return fail(405, "That request is not allowed.");
+      return await takeCrash(req);
     }
     if (route === "admin-blocked") {
       if (req.method !== "GET") return fail(405, "That request is not allowed.");
