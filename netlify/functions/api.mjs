@@ -110,6 +110,40 @@ async function signedIn(req) {
   return record && record.username ? record : null;
 }
 
+// The name the account has, written the way a person expects to see it.
+// Only Latin letters get a capital; other scripts have no case to change.
+function displayName(username) {
+  const name = String(username || "").trim();
+  if (!name) return "";
+  return name.replace(/^[a-z]/, (letter) => letter.toUpperCase());
+}
+
+function nameLine(username) {
+  const name = displayName(username);
+  return (
+    "You are Tool Box, the assistant inside the Tool Box app, and your answers are read aloud " +
+    "by the phone. The person you are talking to is " + name + ", the name on their own account. " +
+    "When this is the first message of the conversation, open with one short greeting that uses " +
+    "their name, such as \"Hello " + name + ", how can I help you today?\". After that, use their " +
+    "name only when it fits naturally, never in every sentence. Keep answers short and easy to " +
+    "listen to."
+  );
+}
+
+// The app sends its own system message. The name line goes in front of it, so
+// the model knows who it is talking to without the app having to send a name.
+function withName(messages, username) {
+  const line = { role: "system", content: nameLine(username) };
+  const first = messages[0];
+  if (first && first.role === "system") {
+    return [
+      { role: "system", content: line.content + "\n\n" + first.content },
+      ...messages.slice(1),
+    ];
+  }
+  return [line, ...messages];
+}
+
 function cleanMessages(input) {
   if (!Array.isArray(input)) return [];
   const kept = [];
@@ -218,7 +252,7 @@ async function chat(req) {
     headers: { authorization: `Bearer ${AI_KEY}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: AI_MODEL,
-      messages,
+      messages: withName(messages, session.username),
       stream: false,
       max_tokens: 800,
       temperature: 0.4,
