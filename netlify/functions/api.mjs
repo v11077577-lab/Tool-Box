@@ -65,13 +65,24 @@ const spokenTime = (iso) => {
   }
 };
 
+// The route may arrive as ?route=admin-blocked, as ?route=admin/blocked, or in
+// the path itself. All of them come out the same way: lower case, with a dash
+// where a slash was, because a slash inside a query value does not survive
+// every hop.
 function routeOf(req) {
   const url = new URL(req.url);
-  const asked = url.searchParams.get("route");
-  if (asked) return asked.replace(/^\/+|\/+$/g, "").toLowerCase();
-  const parts = url.pathname.split("/").filter(Boolean);
-  const last = (parts[parts.length - 1] || "").toLowerCase();
-  return last === "api" ? "" : last;
+  let raw = url.searchParams.get("route") || "";
+  if (!raw) {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const api = parts.lastIndexOf("api");
+    raw = parts.slice(api >= 0 ? api + 1 : Math.max(parts.length - 1, 0)).join("/");
+  }
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // Leave it as it came if it is not valid percent-encoding.
+  }
+  return raw.trim().toLowerCase().replace(/^\/+|\/+$/g, "").replace(/\//g, "-");
 }
 
 function cleanUsername(value) {
@@ -388,14 +399,20 @@ export default async (req) => {
   const route = routeOf(req);
   try {
     if (route === "health") {
+      // adminExists says whether the configured admin name is really an
+      // account, which is the mistake that is easy to make when typing it.
+      const adminRecord = ADMIN_USERS.length
+        ? await users().get(`u:${ADMIN_USERS[0]}`, { type: "json" })
+        : null;
       return json(200, {
         ok: true,
         model: AI_MODEL,
         aiKey: Boolean(AI_KEY),
         admins: ADMIN_USERS.length,
+        adminExists: ADMIN_USERS.length ? Boolean(adminRecord) : undefined,
       });
     }
-    if (route === "admin/blocked") {
+    if (route === "admin-blocked") {
       if (req.method !== "GET") return fail(405, "That request is not allowed.");
       return await adminBlocked(req);
     }
@@ -403,7 +420,7 @@ export default async (req) => {
       return fail(405, "That request is not allowed.");
     }
     if (route === "offence") return await offence(req);
-    if (route === "admin/unblock") return await adminUnblock(req);
+    if (route === "admin-unblock") return await adminUnblock(req);
     if (route === "register") return await register(req);
     if (route === "login") return await login(req);
     if (route === "chat") return await chat(req);
