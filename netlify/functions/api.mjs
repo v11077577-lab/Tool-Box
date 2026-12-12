@@ -22,6 +22,20 @@ const SALT_BYTES = 16;
 const MAX_MESSAGES = 30;
 const MAX_CHARS = 24000;
 
+// Two offences and the account is blocked until an admin unblocks it.
+const STRIKE_LIMIT = 2;
+
+// Who may use the admin routes. Set in Netlify as ADMIN_USERS, a comma
+// separated list of usernames. Empty means the admin routes do not exist at
+// all, and no endpoint anywhere can make an account an admin.
+const ADMIN_USERS = String(process.env.ADMIN_USERS || "")
+  .split(",")
+  .map((name) => name.trim().toLowerCase())
+  .filter(Boolean);
+
+const isAdminName = (username) =>
+  ADMIN_USERS.includes(String(username || "").toLowerCase());
+
 const users = () => getStore({ name: "users", consistency: "strong" });
 const sessions = () => getStore({ name: "sessions", consistency: "strong" });
 
@@ -196,6 +210,10 @@ async function register(req) {
     createdAt: now,
     lastLoginAt: now,
     logins: 1,
+    strikes: 0,
+    blocked: false,
+    blockedAt: "",
+    isAdmin: isAdminName(username),
   };
   // Two guards, so a name is never taken twice: look first, then write only if
   // the key is still new. The second guard is atomic; the first keeps the error
@@ -223,11 +241,15 @@ async function login(req) {
   if (!record) return fail(401, "That username and password do not match.");
   const ok = await passwordMatches(String(body.password ?? ""), record);
   if (!ok) return fail(401, "That username and password do not match.");
+  if (record.blocked) {
+    return fail(403, "This account is blocked. Ask the owner of Tool Box to unblock it.");
+  }
 
   // The record keeps who registered, who is logged in, and when they last did.
   const previous = record.lastLoginAt || record.createdAt || "";
   record.lastLoginAt = nowIso();
   record.logins = (record.logins || 0) + 1;
+  record.isAdmin = isAdminName(username);
   await users().set(`u:${username}`, JSON.stringify(record));
 
   return json(200, {
@@ -242,6 +264,10 @@ async function login(req) {
 async function chat(req) {
   const session = await signedIn(req);
   if (!session) return fail(401, "This phone is no longer signed in. Open Settings, then Account, and log in with your username and password.");
+  const account = await users().get(`u:${session.username}`, { type: "json" });
+  if (account && account.blocked) {
+    return fail(403, "This account is blocked and cannot use the AI assistant. Ask the owner of Tool Box to unblock it.");
+  }
   const body = await req.json().catch(() => ({}));
   const messages = cleanMessages(body.messages);
   if (!messages.length) return fail(400, "There was no question to send.");
@@ -271,15 +297,113 @@ async function chat(req) {
   return json(200, { answer: String(answer).trim(), user: session.username });
 }
 
+// One offence on the account that owns the token. The second one blocks it.
+async function offence(req) {
+  const session = await signedIn(req);
+  if (!session) {
+    return fail(401, "This phone is no longer signed in. Open Settings, then Account, and log in.");
+  }
+  const record = await users().get(`u:${session.username}`, { type: "json" });
+  if (!record) return fail(401, "This account is not on the server any more.");
+
+  record.strikes = (record.strikes || 0) + 1;
+  record.lastOffenceAt = nowIso();
+  if (record.strikes >= STRIKE_LIMIT) {
+    record.blocked = true;
+    record.blockedAt = record.lastOffenceAt;
+  }
+  await users().set(`u:${record.username}`, JSON.stringify(record));
+
+  if (record.blocked) {
+    return json(200, {
+      strikes: record.strikes,
+      blocked: true,
+      message: "That language is not allowed. This account is now blocked.",
+    });
+  }
+  return json(200, {
+    strikes: record.strikes,
+    blocked: false,
+    message: "Please keep it polite. One more and this account will be blocked.",
+  });
+}
+
+// Admin only, and only when ADMIN_USERS is set on the server.
+async function adminFrom(req) {
+  if (!ADMIN_USERS.length) return { error: fail(404, "No such address.") };
+  const session = await signedIn(req);
+  if (!session) {
+    return { error: fail(401, "This phone is no longer signed in. Open Settings, then Account, and log in.") };
+  }
+  const record = await users().get(`u:${session.username}`, { type: "json" });
+  const admin = (record && record.isAdmin) || isAdminName(session.username);
+  if (!admin) return { error: fail(403, "That account is not an admin.") };
+  return { username: session.username };
+}
+
+async function adminBlocked(req) {
+  const admin = await adminFrom(req);
+  if (admin.error) return admin.error;
+
+  const store = users();
+  const listed = await store.list({ prefix: "u:" });
+  const blocked = [];
+  for (const item of listed.blobs) {
+    const record = await store.get(item.key, { type: "json" });
+    if (record && record.blocked) {
+      blocked.push({
+        username: record.username,
+        strikes: record.strikes || 0,
+        blockedAt: record.blockedAt || "",
+        blockedSince: spokenTime(record.blockedAt || ""),
+      });
+    }
+  }
+  return json(200, { count: blocked.length, blocked });
+}
+
+async function adminUnblock(req) {
+  const admin = await adminFrom(req);
+  if (admin.error) return admin.error;
+
+  const body = await req.json().catch(() => ({}));
+  const name = cleanUsername(body.username);
+  if (!name) return fail(400, "Say which username to unblock.");
+  const record = await users().get(`u:${name}`, { type: "json" });
+  if (!record) return fail(404, "There is no account with that name.");
+
+  record.blocked = false;
+  record.blockedAt = "";
+  record.strikes = 0;
+  await users().set(`u:${name}`, JSON.stringify(record));
+  return json(200, {
+    username: name,
+    blocked: false,
+    strikes: 0,
+    message: name + " is unblocked and starts again with no strikes.",
+  });
+}
+
 export default async (req) => {
   const route = routeOf(req);
   try {
     if (route === "health") {
-      return json(200, { ok: true, model: AI_MODEL, aiKey: Boolean(AI_KEY) });
+      return json(200, {
+        ok: true,
+        model: AI_MODEL,
+        aiKey: Boolean(AI_KEY),
+        admins: ADMIN_USERS.length,
+      });
     }
-    if (req.method !== "POST" && route !== "health") {
+    if (route === "admin/blocked") {
+      if (req.method !== "GET") return fail(405, "That request is not allowed.");
+      return await adminBlocked(req);
+    }
+    if (req.method !== "POST") {
       return fail(405, "That request is not allowed.");
     }
+    if (route === "offence") return await offence(req);
+    if (route === "admin/unblock") return await adminUnblock(req);
     if (route === "register") return await register(req);
     if (route === "login") return await login(req);
     if (route === "chat") return await chat(req);

@@ -28,3 +28,21 @@
   to = "/.netlify/functions/api?route=health"
   status = 200
   force = true
+
+[[redirects]]
+  from = "/offence"
+  to = "/.netlify/functions/api?route=offence"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/admin/blocked"
+  to = "/.netlify/functions/api?route=admin/blocked"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/admin/unblock"
+  to = "/.netlify/functions/api?route=admin/unblock"
+  status = 200
+  force = true
