@@ -895,6 +895,10 @@ export default async (req) => {
         : null;
       return json(200, {
         ok: true,
+        // The app asks this once before it offers the server's second opinion
+        // on a note. Until this is true there, the Cash Reader reads on the
+        // phone alone, so nothing waits on a route that is not there yet.
+        note: true,
         model: AI_MODEL,
         aiKey: Boolean(AI_KEY),
         admins: ADMIN_USERS.length,
