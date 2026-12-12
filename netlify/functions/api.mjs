@@ -467,8 +467,8 @@ async function countDownload(req) {
 // Who may read the numbers: an admin login (the same token the admin routes
 // take), or the one read key made when the counter was set up. Nothing else,
 // so the address answers "No such address" to everyone else.
-async function statsAllowed(req, url) {
-  const given = String(url.searchParams.get("token") || url.searchParams.get("key") || "").trim();
+async function statsAllowed(req, url, pathKey) {
+  const given = String(pathKey || url.searchParams.get("token") || url.searchParams.get("key") || "").trim();
   if (given) {
     const held = await downloads().get("stats-token", { type: "text" });
     if (held && held === sha256(given)) return true;
@@ -600,9 +600,9 @@ ${body}
 </html>`;
 }
 
-async function statsPage(req) {
+async function statsPage(req, pathKey) {
   const url = new URL(req.url);
-  if (!(await statsAllowed(req, url))) {
+  if (!(await statsAllowed(req, url, pathKey))) {
     return new Response("Not found.", {
       status: 404,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
@@ -618,9 +618,23 @@ async function statsPage(req) {
   });
 }
 
+// /numbers/<key> reaches this function as /api/stats-page/<key>, which is the
+// form a redirect can pass. The key is case sensitive and the route below is
+// lower cased, so the key is taken from the path as it arrived, first.
+function pageKeyFromPath(req) {
+  const parts = new URL(req.url).pathname.split("/").filter(Boolean);
+  const api = parts.lastIndexOf("api");
+  if (api < 0) return null;
+  const rest = parts.slice(api + 1);
+  if (rest[0] !== "stats-page") return null;
+  return rest.slice(1).join("/") || null;
+}
+
 export default async (req) => {
+  const pageKey = pageKeyFromPath(req);
   const route = routeOf(req);
   try {
+    if (pageKey) return await statsPage(req, pageKey);
     if (route === "download") return await countDownload(req);
     if (route === "stats") return await downloadStats(req);
     if (route === "stats-page") return await statsPage(req);

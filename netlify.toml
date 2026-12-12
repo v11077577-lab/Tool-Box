@@ -58,10 +58,10 @@
   force = true
 
 # The numbers page, opened on a phone from a link. The key in the address is
-# the whole secret: without it the page answers "Not found." The same key also
-# reads the numbers as JSON from the api route.
+# the whole secret: without it the page answers "Not found." The key goes in the
+# path, not the query, because a query value does not survive this hop.
 [[redirects]]
   from = "/numbers/:key"
-  to = "/.netlify/functions/api?route=stats-page&key=:key"
+  to = "/.netlify/functions/api/stats-page/:key"
   status = 200
   force = true
