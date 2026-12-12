@@ -632,6 +632,17 @@ function pageKeyFromPath(req) {
   return rest.slice(1).join("/") || null;
 }
 
+// One-off: start the two download numbers again from zero, so his first real
+// number is his first real download. The account records are not touched.
+async function resetDownloads(req) {
+  const url = new URL(req.url);
+  if (!(await statsAllowed(req, url))) return fail(404, "No such address.");
+  if (req.method !== "POST") return fail(405, "That request is not allowed.");
+  const store = downloads();
+  for (const app of COUNT_APPS) await store.delete(`count:${app}`);
+  return json(200, { ok: true, downloads: { "tool-box": 0, "hidden-tts": 0 } });
+}
+
 export default async (req) => {
   const pageKey = pageKeyFromPath(req);
   const route = routeOf(req);
@@ -640,6 +651,7 @@ export default async (req) => {
     if (route === "download") return await countDownload(req);
     if (route === "stats") return await downloadStats(req);
     if (route === "stats-page") return await statsPage(req);
+    if (route === "stats-reset") return await resetDownloads(req);
     if (route === "health") {
       // adminExists says whether the configured admin name is really an
       // account, which is the mistake that is easy to make when typing it.
