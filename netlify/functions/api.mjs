@@ -464,49 +464,158 @@ async function countDownload(req) {
   return quiet(204);
 }
 
-// Reading the numbers: an admin login (the same token the admin routes take),
-// or the read token made by stats-claim below. Nothing else, so the address
-// answers "No such address" to everyone else.
-async function downloadStats(req) {
-  if (req.method === "OPTIONS") return quiet(204);
-  const url = new URL(req.url);
-  const given = String(url.searchParams.get("token") || "").trim();
-  let allowed = false;
+// Who may read the numbers: an admin login (the same token the admin routes
+// take), or the one read key made when the counter was set up. Nothing else,
+// so the address answers "No such address" to everyone else.
+async function statsAllowed(req, url) {
+  const given = String(url.searchParams.get("token") || url.searchParams.get("key") || "").trim();
   if (given) {
     const held = await downloads().get("stats-token", { type: "text" });
-    if (held && held === sha256(given)) allowed = true;
+    if (held && held === sha256(given)) return true;
   }
-  if (!allowed) {
-    const admin = await adminFrom(req);
-    allowed = !admin.error;
-  }
-  if (!allowed) return fail(404, "No such address.");
+  const admin = await adminFrom(req);
+  return !admin.error;
+}
 
+// The start of a day in his own time, India, which is UTC+5:30 all year.
+function istDayStart(daysBack) {
+  const IST = 5.5 * 60 * 60 * 1000;
+  const istNow = Date.now() + IST;
+  return Math.floor(istNow / 86400000) * 86400000 - IST - daysBack * 86400000;
+}
+
+// The account numbers. Each account is one record under u:, so this reads them
+// all: a few requests for a few hundred accounts. If the list ever grows into
+// the thousands it needs a running total written on each register and login
+// instead of reading every record here.
+async function accountNumbers() {
+  const store = users();
+  const keys = [];
+  let cursor;
+  do {
+    const page = await store.list({ prefix: "u:", cursor });
+    for (const blob of page.blobs || []) keys.push(blob.key);
+    cursor = page.cursor;
+  } while (cursor);
+
+  const today = istDayStart(0);
+  const week = istDayStart(7);
+  let newToday = 0;
+  let inToday = 0;
+  let inWeek = 0;
+  const BATCH = 20;
+  for (let i = 0; i < keys.length; i += BATCH) {
+    const records = await Promise.all(
+      keys.slice(i, i + BATCH).map((key) => store.get(key, { type: "json" }).catch(() => null))
+    );
+    for (const record of records) {
+      if (!record) continue;
+      const created = Date.parse(record.createdAt || "") || 0;
+      const last = Date.parse(record.lastLoginAt || "") || created;
+      if (created >= today) newToday += 1;
+      if (last >= today) inToday += 1;
+      if (last >= week) inWeek += 1;
+    }
+  }
+  return {
+    accounts: keys.length,
+    newAccountsToday: newToday,
+    loggedInToday: inToday,
+    loggedInLast7Days: inWeek,
+  };
+}
+
+async function readNumbers() {
   const counts = {};
   for (const app of COUNT_APPS) {
     counts[app] = Number(await downloads().get(`count:${app}`, { type: "text" })) || 0;
   }
+  return { downloads: counts, accounts: await accountNumbers() };
+}
+
+function numberLines(numbers, countedAt) {
+  return [
+    `Tool Box downloads: ${numbers.downloads["tool-box"]}`,
+    `Hidden TTS downloads: ${numbers.downloads["hidden-tts"]}`,
+    `Accounts created: ${numbers.accounts.accounts}`,
+    `New accounts today: ${numbers.accounts.newAccountsToday}`,
+    `Logged in today: ${numbers.accounts.loggedInToday}`,
+    `Logged in in the last 7 days: ${numbers.accounts.loggedInLast7Days}`,
+    `Counted just now, ${spokenTime(countedAt)}.`,
+  ];
+}
+
+async function downloadStats(req) {
+  if (req.method === "OPTIONS") return quiet(204);
+  const url = new URL(req.url);
+  if (!(await statsAllowed(req, url))) return fail(404, "No such address.");
+
+  const numbers = await readNumbers();
+  const countedAt = nowIso();
   if (String(url.searchParams.get("format") || "").toLowerCase() === "text") {
-    const lines = COUNT_APPS.map((app) => `${app}: ${counts[app]}`).join("\n");
-    return new Response(`${lines}\n`, {
+    return new Response(`${numberLines(numbers, countedAt).join("\n")}\n`, {
       status: 200,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
   }
-  return json(200, { ok: true, downloads: counts }, { "cache-control": "no-store" });
+  return json(
+    200,
+    {
+      ok: true,
+      countedAt,
+      ...numbers,
+      note: "Hidden TTS is a voice engine with no server of its own, so it has no accounts.",
+    },
+    { "cache-control": "no-store" }
+  );
 }
 
-// The read token, handed out once. After it exists this address is dead, so a
-// second caller gets the same "No such address" as everyone else.
-async function claimStatsToken(req) {
-  if (req.method !== "POST") return fail(405, "That request is not allowed.");
-  const store = downloads();
-  const held = await store.get("stats-token", { type: "text" });
-  if (held) return fail(404, "No such address.");
-  const token = randomBytes(32).toString("base64url");
-  const written = await store.set("stats-token", sha256(token), { onlyIfNew: true });
-  if (written && written.modified === false) return fail(404, "No such address.");
-  return json(201, { token });
+// The page he opens on his phone: one number per line and nothing else, so a
+// screen reader reads it from the top down and stops.
+function numbersPage(numbers, countedAt) {
+  const escape = (text) =>
+    String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const body = numberLines(numbers, countedAt)
+    .map((line) => `<p>${escape(line)}</p>`)
+    .join("\n");
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Tool Box numbers</title>
+<style>
+  body { margin: 0; padding: 24px 20px; background: #ffffff; color: #17151a;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    font-size: 1.25rem; line-height: 1.7; }
+  h1 { font-size: 1.3rem; margin: 0 0 24px; }
+  p { margin: 0 0 16px; }
+</style>
+</head>
+<body>
+<h1>Tool Box numbers</h1>
+${body}
+</body>
+</html>`;
+}
+
+async function statsPage(req) {
+  const url = new URL(req.url);
+  if (!(await statsAllowed(req, url))) {
+    return new Response("Not found.", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  return new Response(numbersPage(await readNumbers(), nowIso()), {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex, nofollow",
+    },
+  });
 }
 
 export default async (req) => {
@@ -514,7 +623,7 @@ export default async (req) => {
   try {
     if (route === "download") return await countDownload(req);
     if (route === "stats") return await downloadStats(req);
-    if (route === "stats-claim") return await claimStatsToken(req);
+    if (route === "stats-page") return await statsPage(req);
     if (route === "health") {
       // adminExists says whether the configured admin name is really an
       // account, which is the mistake that is easy to make when typing it.

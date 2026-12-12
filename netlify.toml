@@ -56,3 +56,12 @@
   to = "/.netlify/functions/api?route=admin-:splat"
   status = 200
   force = true
+
+# The numbers page, opened on a phone from a link. The key in the address is
+# the whole secret: without it the page answers "Not found." The same key also
+# reads the numbers as JSON from the api route.
+[[redirects]]
+  from = "/numbers/:key"
+  to = "/.netlify/functions/api?route=stats-page&key=:key"
+  status = 200
+  force = true
