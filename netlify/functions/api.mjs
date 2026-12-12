@@ -618,11 +618,13 @@ async function statsPage(req, pathKey) {
   });
 }
 
-// /numbers/<key> reaches this function as /api/stats-page/<key>, which is the
-// form a redirect can pass. The key is case sensitive and the route below is
-// lower cased, so the key is taken from the path as it arrived, first.
+// The page's address is /numbers/<key>. Netlify rewrites that to this function
+// but hands it the address as it was asked for, so the key is read from the
+// path as it arrived, before the route below is lower cased. The longer
+// /api/stats-page/<key> form is read too, for a direct call.
 function pageKeyFromPath(req) {
   const parts = new URL(req.url).pathname.split("/").filter(Boolean);
+  if (parts[0] === "numbers") return parts.slice(1).join("/") || null;
   const api = parts.lastIndexOf("api");
   if (api < 0) return null;
   const rest = parts.slice(api + 1);
